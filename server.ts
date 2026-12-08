@@ -1,7 +1,10 @@
+import 'dotenv/config';
 import express from 'express';
 import { createClient } from '@supabase/supabase-js';
+import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
+import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
@@ -139,6 +142,53 @@ function getSupabase() {
     supabaseClient = createClient(url, key);
   }
   return supabaseClient;
+}
+
+// Lazy Cloudflare R2 Client Initialization (Server-only; never expose keys to client)
+let r2Client: S3Client | null = null;
+
+function getR2Config() {
+  const accountId = process.env.R2_ACCOUNT_ID;
+  const accessKeyId = process.env.R2_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
+  const bucketName = process.env.R2_BUCKET_NAME;
+  const publicBaseUrl = process.env.R2_PUBLIC_BASE_URL;
+
+  if (!accountId || !accessKeyId || !secretAccessKey || !bucketName || !publicBaseUrl) {
+    throw new Error(
+      'Cloudflare R2 is not fully configured. Required env vars: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_PUBLIC_BASE_URL.'
+    );
+  }
+
+  return { accountId, accessKeyId, secretAccessKey, bucketName, publicBaseUrl };
+}
+
+function getR2Client(): S3Client {
+  if (!r2Client) {
+    const { accountId, accessKeyId, secretAccessKey } = getR2Config();
+    r2Client = new S3Client({
+      region: 'auto',
+      endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+      credentials: { accessKeyId, secretAccessKey },
+    });
+  }
+  return r2Client;
+}
+
+async function uploadBufferToR2(buffer: Buffer, objectKey: string, contentType: string): Promise<string> {
+  const { bucketName, publicBaseUrl } = getR2Config();
+  const client = getR2Client();
+
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucketName,
+      Key: objectKey,
+      Body: buffer,
+      ContentType: contentType || 'application/octet-stream',
+    })
+  );
+
+  return `${publicBaseUrl.replace(/\/$/, '')}/${objectKey}`;
 }
 
 function getFallbackCover(
@@ -914,36 +964,6 @@ app.use((req, res, next) => {
     }
   });
 
-  // Helper to ensure bucket exists and has correct settings
-  async function ensureBucket(supabase: any) {
-    const bucketName = 'materials';
-    try {
-      const { data: buckets } = await supabase.storage.listBuckets();
-      const exists = buckets?.find((b: any) => b.name === bucketName);
-      
-      const bucketOptions = {
-        public: true,
-        fileSizeLimit: 209715200, // 200MB
-      };
-
-      if (!exists) {
-        console.log(`Bucket "${bucketName}" not found. Attempting to create...`);
-        const { error: createError } = await supabase.storage.createBucket(bucketName, bucketOptions);
-        if (createError) {
-          console.warn('Could not create bucket automatically:', createError.message);
-        }
-      } else {
-        // Update existing bucket to ensure it has the 200MB limit
-        const { error: updateError } = await supabase.storage.updateBucket(bucketName, bucketOptions);
-        if (updateError) {
-          console.warn('Could not update bucket settings:', updateError.message);
-        }
-      }
-    } catch (e) {
-      console.warn('Error checking/ensuring bucket:', e);
-    }
-  }
-
   // Helper to insert book with fallback for missing columns
   async function insertBookResilient(supabase: any, bookData: any) {
     // Try full insert first
@@ -1290,7 +1310,7 @@ app.use((req, res, next) => {
     });
   });
 
-  // File Upload to Supabase Storage
+  // File Upload to Cloudflare R2 (Server-side only; R2 keys never leave the backend)
   app.post('/api/admin/upload', upload.single('file'), async (req: any, res) => {
     console.log(`[Upload] Received upload request: ${req.file?.originalname} (${req.file?.size} bytes)`);
     try {
@@ -1299,35 +1319,22 @@ app.use((req, res, next) => {
         return res.status(400).json({ error: 'No file uploaded' });
       }
 
-      const supabase = getSupabase();
-      await ensureBucket(supabase);
-      const bucketName = 'materials';
+      const sanitizedName = req.file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_');
+      const md5Hash = crypto.createHash('md5').update(req.file.buffer).digest('hex');
+      const folder = req.body?.courseCode
+        ? String(req.body.courseCode).trim().replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_-]/g, '')
+        : 'ADMIN_UPLOADS';
+      const objectKey = `${folder || 'ADMIN_UPLOADS'}/${md5Hash}-${sanitizedName}`;
 
-      const fileName = `${uuidv4()}-${req.file.originalname}`;
-      const { data, error } = await supabase.storage
-        .from(bucketName)
-        .upload(fileName, req.file.buffer, {
-          contentType: req.file.mimetype,
-          upsert: true
-        });
+      const publicUrl = await uploadBufferToR2(req.file.buffer, objectKey, req.file.mimetype);
 
-      if (error) {
-        if (error.message.includes('Bucket not found')) {
-          throw new Error('The storage bucket "materials" was not found. Please create a PUBLIC bucket named "materials" in your Supabase dashboard under Storage.');
-        }
-        throw error;
-      }
-
-      const { data: { publicUrl } } = supabase.storage
-        .from(bucketName)
-        .getPublicUrl(fileName);
-
-      res.json({ 
+      res.json({
         url: publicUrl,
-        file_key: fileName,
+        file_key: objectKey,
         file_name: req.file.originalname,
         mime_type: req.file.mimetype,
-        file_size: req.file.size
+        file_size: req.file.size,
+        file_hash: md5Hash,
       });
     } catch (err: any) {
       console.error('Upload error:', err);
@@ -1369,8 +1376,8 @@ app.use((req, res, next) => {
     try {
       const drive = google.drive({ version: 'v3', auth: apiKey });
       const supabase = getSupabase();
-      await ensureBucket(supabase);
-      const bucketName = 'materials';
+      // Validate R2 config up front before downloading files from Drive
+      getR2Config();
       const results = [];
       let files = [];
 
@@ -1418,23 +1425,9 @@ app.use((req, res, next) => {
             { responseType: 'arraybuffer' }
           );
 
-          const sanitizedOriginalName = file.name?.replace(/[^a-zA-Z0-9.-]/g, '_');
-          const fileName = `${uuidv4()}-${sanitizedOriginalName}`;
+          const sanitizedOriginalName = (file.name || 'file').replace(/[^a-zA-Z0-9.-]/g, '_');
           const buffer = Buffer.from(fileResponse.data as ArrayBuffer);
-
-          // Upload to Supabase
-          const { error: uploadError } = await supabase.storage
-            .from(bucketName)
-            .upload(fileName, buffer, {
-              contentType: file.mimeType || 'application/octet-stream',
-              upsert: true
-            });
-
-          if (uploadError) throw uploadError;
-
-          const { data: { publicUrl } } = supabase.storage
-            .from(bucketName)
-            .getPublicUrl(fileName);
+          const md5Hash = crypto.createHash('md5').update(buffer).digest('hex');
 
           // Create book record
           const courseCode = manualCourseCode || 'GENERAL';
@@ -1444,22 +1437,32 @@ app.use((req, res, next) => {
           let finalCourseTitle = manualCourseTitle || courseCode;
 
           if (category === 'Christian Novel') {
-            finalCourseCode = ''; 
+            finalCourseCode = '';
             finalCourseTitle = '';
           }
 
-          // Duplicate Check against course_materials
+          // Duplicate Check against course_materials (by hash or title+course_code)
+          const { data: existingByHash } = await supabase
+            .from('course_materials')
+            .select('id')
+            .eq('file_hash', md5Hash)
+            .maybeSingle();
+
           const { data: existingMaterials } = await supabase
             .from('course_materials')
             .select('id')
             .eq('title', title)
             .eq('course_code', finalCourseCode || '');
 
-          if (existingMaterials && existingMaterials.length > 0) {
+          if (existingByHash || (existingMaterials && existingMaterials.length > 0)) {
             console.log(`[Mass Upload] Skipping duplicate: ${title} (${courseCode})`);
             results.push({ name: file.name, status: 'skipped', message: 'Duplicate found' });
             continue;
           }
+
+          const sanitizedFolder = finalCourseCode ? finalCourseCode.replace(/\s+/g, '_') : 'GENERAL';
+          const objectKey = `${sanitizedFolder}/${md5Hash}-${sanitizedOriginalName}`;
+          const publicUrl = await uploadBufferToR2(buffer, objectKey, file.mimeType || 'application/octet-stream');
 
           // Auto-detect material type for academic materials
           let detectedMaterialType = materialType || 'Course Material';
@@ -1490,8 +1493,10 @@ app.use((req, res, next) => {
             file_url: publicUrl,
             cover_url: coverUrl,
             description: `Mass uploaded from Google Drive: ${file.name}`,
-            file_key: fileName,
+            file_key: objectKey,
             file_name: file.name,
+            file_hash: md5Hash,
+            drive_file_id: file.id,
             mime_type: file.mimeType || 'application/octet-stream',
             file_size: file.size ? parseInt(file.size, 10) : null,
             uploader_id: uploaderId || null,

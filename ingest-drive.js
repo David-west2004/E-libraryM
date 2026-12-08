@@ -1,18 +1,19 @@
 /**
  * ============================================================================
- * E-Library Batch Ingestion Script: Google Drive -> Supabase
+ * E-Library Batch Ingestion Script: Google Drive -> Cloudflare R2 + Supabase
  * ============================================================================
  * Features:
  * 1. Connects to Google Drive using `googleapis` & Service Account (`credentials.json`)
- * 2. Connects to Supabase using `@supabase/supabase-js`
- * 3. Performs a recursive flat scan across all nested folders
- * 4. Robust regex parsing for Course Codes (e.g., 'CSC 303'), Levels ('300L'),
+ * 2. Connects to Supabase using `@supabase/supabase-js` for metadata & deduplication
+ * 3. Connects to Cloudflare R2 using `@aws-sdk/client-s3` for binary file storage
+ * 4. Performs a recursive flat scan across all nested folders
+ * 5. Robust regex parsing for Course Codes (e.g., 'CSC 303'), Levels ('300L'),
  *    Material Types ('Past Question' vs 'Course Material'), and clean Titles
- * 5. Master Course allocation: Queries master `courses` table or prefix mapping
+ * 6. Master Course allocation: Queries master `courses` table or prefix mapping
  *    to allocate to official "Mother Department" and prevent cross-dept duplication
- * 6. Computes MD5 checksum before upload to strictly skip duplicate files
- * 7. Downloads binary, uploads to public Supabase bucket `course-materials`,
- *    and inserts clean metadata + public URL into `course_materials` table
+ * 7. Computes MD5 checksum before upload to strictly skip duplicate files
+ * 8. Downloads binary, uploads to Cloudflare R2 (`R2_BUCKET_NAME`),
+ *    and inserts clean metadata + public R2 URL into `course_materials` table
  * ============================================================================
  */
 
@@ -22,6 +23,7 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { google } from 'googleapis';
 import { createClient } from '@supabase/supabase-js';
+import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import dotenv from 'dotenv';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -35,7 +37,12 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
 const GOOGLE_CREDENTIALS_PATH = process.env.GOOGLE_APPLICATION_CREDENTIALS || path.resolve(__dirname, 'credentials.json');
-const STORAGE_BUCKET = 'course-materials';
+
+const R2_ACCOUNT_ID = process.env.R2_ACCOUNT_ID;
+const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID;
+const R2_SECRET_ACCESS_KEY = process.env.R2_SECRET_ACCESS_KEY;
+const R2_BUCKET_NAME = process.env.R2_BUCKET_NAME;
+const R2_PUBLIC_BASE_URL = process.env.R2_PUBLIC_BASE_URL;
 
 // Canonical Mother Department Prefix Dictionary
 const PREFIX_TO_DEPARTMENT = {
@@ -199,30 +206,17 @@ export function parseFilename(fileName) {
 }
 
 /**
- * Ensures the Supabase storage bucket exists and is marked as public
+ * Creates a configured S3-compatible client for Cloudflare R2
  */
-async function ensureBucket(supabase, bucketName) {
-  // Check if bucket already exists directly
-  const { data: bucket, error: getErr } = await supabase.storage.getBucket(bucketName);
-  if (bucket) {
-    return;
-  }
-
-  // Fallback: Check in bucket list
-  const { data: buckets } = await supabase.storage.listBuckets();
-  if (buckets?.some((b) => b.name === bucketName)) {
-    return;
-  }
-
-  console.log(`[Storage] Bucket "${bucketName}" not found. Creating public bucket...`);
-  // Do not hardcode fileSizeLimit: Supabase Free tier caps at 50MB and rejects 100MB requests
-  const { error: createErr } = await supabase.storage.createBucket(bucketName, {
-    public: true,
+function createR2Client() {
+  return new S3Client({
+    region: 'auto',
+    endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+    credentials: {
+      accessKeyId: R2_ACCESS_KEY_ID,
+      secretAccessKey: R2_SECRET_ACCESS_KEY,
+    },
   });
-
-  if (createErr && !createErr.message.includes('already exists')) {
-    console.warn(`[Storage Note] Bucket create returned: ${createErr.message}. Continuing with upload...`);
-  }
 }
 
 /**
@@ -324,6 +318,11 @@ Options:
 Environment Variables (.env):
   SUPABASE_URL                    Your Supabase project URL
   SUPABASE_SERVICE_ROLE_KEY       Your Supabase service role key (or ANON key)
+  R2_ACCOUNT_ID                   Cloudflare Account ID
+  R2_ACCESS_KEY_ID                Cloudflare R2 Access Key ID
+  R2_SECRET_ACCESS_KEY            Cloudflare R2 Secret Access Key
+  R2_BUCKET_NAME                  Cloudflare R2 Bucket Name
+  R2_PUBLIC_BASE_URL              Public base URL for R2 bucket (e.g., https://pub-xxx.r2.dev)
   GOOGLE_APPLICATION_CREDENTIALS  Path to Service Account credentials.json
   GOOGLE_DRIVE_FOLDER_ID          Default Google Drive folder ID or share URL
 `);
@@ -348,6 +347,13 @@ Environment Variables (.env):
   if (!SUPABASE_URL || !SUPABASE_KEY) {
     console.error('❌ Error: Supabase credentials are missing.');
     console.error('Please configure SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in .env.');
+    process.exit(1);
+  }
+
+  // Validate Cloudflare R2 (required for non-dry-run uploads)
+  if (!isDryRun && (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET_NAME || !R2_PUBLIC_BASE_URL)) {
+    console.error('❌ Error: Cloudflare R2 credentials are missing.');
+    console.error('Please configure R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, and R2_PUBLIC_BASE_URL in .env.');
     process.exit(1);
   }
 
@@ -383,8 +389,9 @@ Environment Variables (.env):
     auth: { persistSession: false },
   });
 
+  const r2Client = !isDryRun ? createR2Client() : null;
   if (!isDryRun) {
-    await ensureBucket(supabase, STORAGE_BUCKET);
+    console.log(`[Init] Cloudflare R2 configured for bucket: ${R2_BUCKET_NAME}`);
   }
 
   // Preload Master Courses Catalog
@@ -539,28 +546,22 @@ Environment Variables (.env):
         continue;
       }
 
-      // Step D: Upload to Supabase Storage
+      // Step D: Upload to Cloudflare R2
       const sanitizedCourseFolder = parsed.courseCode ? parsed.courseCode.replace(/\s+/g, '_') : 'GENERAL';
       const sanitizedName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-      const storagePath = `${sanitizedCourseFolder}/${md5Hash}-${sanitizedName}`;
+      const objectKey = `${sanitizedCourseFolder}/${md5Hash}-${sanitizedName}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from(STORAGE_BUCKET)
-        .upload(storagePath, fileBuffer, {
-          contentType: contentType,
-          upsert: true,
-        });
+      await r2Client.send(
+        new PutObjectCommand({
+          Bucket: R2_BUCKET_NAME,
+          Key: objectKey,
+          Body: fileBuffer,
+          ContentType: contentType,
+        })
+      );
 
-      if (uploadError) {
-        throw new Error(`Storage upload failed: ${uploadError.message}`);
-      }
-
-      // Step E: Retrieve Public URL
-      const { data: urlData } = supabase.storage
-        .from(STORAGE_BUCKET)
-        .getPublicUrl(storagePath);
-
-      const publicUrl = urlData.publicUrl;
+      // Step E: Build Public R2 URL
+      const publicUrl = `${R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${objectKey}`;
 
       // Step F: Insert Clean Metadata into `course_materials`
       const payload = {
@@ -573,6 +574,7 @@ Environment Variables (.env):
         material_type: isNovel ? 'Novel' : parsed.materialType,
         file_url: publicUrl,
         download_url: publicUrl,
+        file_key: objectKey,
         file_name: file.name,
         file_size: fileBuffer.length,
         mime_type: contentType,
@@ -610,6 +612,7 @@ Environment Variables (.env):
           download_url: publicUrl,
           cover_url: `https://picsum.photos/seed/${encodeURIComponent(parsed.courseCode || 'book')}/400/600`,
           description: isNovel ? 'Christian Novel' : `Google Drive Ingestion: ${file.name}`,
+          file_key: objectKey,
           file_name: file.name,
           file_size: fileBuffer.length,
           mime_type: contentType,
