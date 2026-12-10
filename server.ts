@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import { createClient } from '@supabase/supabase-js';
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import ImageKit from 'imagekit';
 import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
@@ -144,51 +144,49 @@ function getSupabase() {
   return supabaseClient;
 }
 
-// Lazy Cloudflare R2 Client Initialization (Server-only; never expose keys to client)
-let r2Client: S3Client | null = null;
+// Lazy ImageKit Client Initialization (Server-only; never expose IMAGEKIT_PRIVATE_KEY to client)
+let imagekitClient: ImageKit | null = null;
+const MAX_IMAGEKIT_FILE_SIZE = 25 * 1024 * 1024; // 25 MB ImageKit free raw-file upload limit
 
-function getR2Config() {
-  const accountId = process.env.R2_ACCOUNT_ID;
-  const accessKeyId = process.env.R2_ACCESS_KEY_ID;
-  const secretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
-  const bucketName = process.env.R2_BUCKET_NAME;
-  const publicBaseUrl = process.env.R2_PUBLIC_BASE_URL;
+function getImageKitConfig() {
+  const publicKey = process.env.IMAGEKIT_PUBLIC_KEY;
+  const privateKey = process.env.IMAGEKIT_PRIVATE_KEY;
+  const urlEndpoint = process.env.IMAGEKIT_URL_ENDPOINT;
 
-  if (!accountId || !accessKeyId || !secretAccessKey || !bucketName || !publicBaseUrl) {
+  if (!publicKey || !privateKey || !urlEndpoint) {
     throw new Error(
-      'Cloudflare R2 is not fully configured. Required env vars: R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, R2_PUBLIC_BASE_URL.'
+      'ImageKit is not fully configured. Required env vars: IMAGEKIT_PUBLIC_KEY, IMAGEKIT_PRIVATE_KEY, IMAGEKIT_URL_ENDPOINT.'
     );
   }
 
-  return { accountId, accessKeyId, secretAccessKey, bucketName, publicBaseUrl };
+  return { publicKey, privateKey, urlEndpoint };
 }
 
-function getR2Client(): S3Client {
-  if (!r2Client) {
-    const { accountId, accessKeyId, secretAccessKey } = getR2Config();
-    r2Client = new S3Client({
-      region: 'auto',
-      endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
-      credentials: { accessKeyId, secretAccessKey },
-    });
+function getImageKitClient(): ImageKit {
+  if (!imagekitClient) {
+    const { publicKey, privateKey, urlEndpoint } = getImageKitConfig();
+    imagekitClient = new ImageKit({ publicKey, privateKey, urlEndpoint });
   }
-  return r2Client;
+  return imagekitClient;
 }
 
-async function uploadBufferToR2(buffer: Buffer, objectKey: string, contentType: string): Promise<string> {
-  const { bucketName, publicBaseUrl } = getR2Config();
-  const client = getR2Client();
+async function uploadBufferToImageKit(
+  buffer: Buffer,
+  fileName: string,
+  folder: string
+): Promise<{ url: string; fileKey: string }> {
+  const client = getImageKitClient();
+  const response = await client.upload({
+    file: buffer,
+    fileName,
+    folder,
+    useUniqueFileName: true,
+  });
 
-  await client.send(
-    new PutObjectCommand({
-      Bucket: bucketName,
-      Key: objectKey,
-      Body: buffer,
-      ContentType: contentType || 'application/octet-stream',
-    })
-  );
-
-  return `${publicBaseUrl.replace(/\/$/, '')}/${objectKey}`;
+  return {
+    url: response.url,
+    fileKey: response.filePath || response.fileId,
+  };
 }
 
 function getFallbackCover(
@@ -1310,7 +1308,7 @@ app.use((req, res, next) => {
     });
   });
 
-  // File Upload to Cloudflare R2 (Server-side only; R2 keys never leave the backend)
+  // File Upload to ImageKit.io (Server-side only; IMAGEKIT_PRIVATE_KEY never leaves the backend)
   app.post('/api/admin/upload', upload.single('file'), async (req: any, res) => {
     console.log(`[Upload] Received upload request: ${req.file?.originalname} (${req.file?.size} bytes)`);
     try {
@@ -1319,18 +1317,24 @@ app.use((req, res, next) => {
         return res.status(400).json({ error: 'No file uploaded' });
       }
 
+      if (req.file.size > MAX_IMAGEKIT_FILE_SIZE) {
+        return res.status(400).json({
+          error: 'File exceeds ImageKit 25 MB free upload limit. For larger textbooks, use Google Drive ingestion.',
+        });
+      }
+
       const sanitizedName = req.file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_');
       const md5Hash = crypto.createHash('md5').update(req.file.buffer).digest('hex');
-      const folder = req.body?.courseCode
-        ? String(req.body.courseCode).trim().replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_-]/g, '')
-        : 'ADMIN_UPLOADS';
-      const objectKey = `${folder || 'ADMIN_UPLOADS'}/${md5Hash}-${sanitizedName}`;
 
-      const publicUrl = await uploadBufferToR2(req.file.buffer, objectKey, req.file.mimetype);
+      const { url, fileKey } = await uploadBufferToImageKit(
+        req.file.buffer,
+        sanitizedName,
+        '/dlcf-e-library/uploads'
+      );
 
       res.json({
-        url: publicUrl,
-        file_key: objectKey,
+        url,
+        file_key: fileKey,
         file_name: req.file.originalname,
         mime_type: req.file.mimetype,
         file_size: req.file.size,
@@ -1376,8 +1380,8 @@ app.use((req, res, next) => {
     try {
       const drive = google.drive({ version: 'v3', auth: apiKey });
       const supabase = getSupabase();
-      // Validate R2 config up front before downloading files from Drive
-      getR2Config();
+      // Validate ImageKit config up front before downloading files from Drive
+      getImageKitConfig();
       const results = [];
       let files = [];
 
@@ -1461,8 +1465,25 @@ app.use((req, res, next) => {
           }
 
           const sanitizedFolder = finalCourseCode ? finalCourseCode.replace(/\s+/g, '_') : 'GENERAL';
-          const objectKey = `${sanitizedFolder}/${md5Hash}-${sanitizedOriginalName}`;
-          const publicUrl = await uploadBufferToR2(buffer, objectKey, file.mimeType || 'application/octet-stream');
+          let fileUrl: string;
+          let downloadUrl: string;
+          let fileKey: string;
+
+          if (buffer.length > MAX_IMAGEKIT_FILE_SIZE) {
+            console.log(`[Mass Upload] Large file > 25MB (${file.name}); using direct Google Drive URLs.`);
+            fileUrl = `https://drive.google.com/file/d/${file.id}/view`;
+            downloadUrl = `https://drive.google.com/uc?export=download&id=${file.id}`;
+            fileKey = `drive:${file.id}`;
+          } else {
+            const uploaded = await uploadBufferToImageKit(
+              buffer,
+              sanitizedOriginalName,
+              `/dlcf-e-library/${sanitizedFolder}`
+            );
+            fileUrl = uploaded.url;
+            downloadUrl = uploaded.url;
+            fileKey = uploaded.fileKey;
+          }
 
           // Auto-detect material type for academic materials
           let detectedMaterialType = materialType || 'Course Material';
@@ -1489,11 +1510,11 @@ app.use((req, res, next) => {
             course_code: finalCourseCode,
             course_title: finalCourseTitle,
             material_type: detectedMaterialType,
-            download_url: publicUrl,
-            file_url: publicUrl,
+            download_url: downloadUrl,
+            file_url: fileUrl,
             cover_url: coverUrl,
             description: `Mass uploaded from Google Drive: ${file.name}`,
-            file_key: objectKey,
+            file_key: fileKey,
             file_name: file.name,
             file_hash: md5Hash,
             drive_file_id: file.id,
@@ -1517,8 +1538,8 @@ app.use((req, res, next) => {
               level: materialData.level,
               course_code: materialData.course_code,
               material_type: materialData.material_type,
-              download_url: publicUrl,
-              file_url: publicUrl,
+              download_url: downloadUrl,
+              file_url: fileUrl,
               file_name: file.name,
               file_size: materialData.file_size,
               mime_type: materialData.mime_type,

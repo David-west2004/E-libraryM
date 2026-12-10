@@ -1,19 +1,19 @@
 /**
  * ============================================================================
- * E-Library Batch Ingestion Script: Google Drive -> Cloudflare R2 + Supabase
+ * E-Library Batch Ingestion Script: Google Drive -> ImageKit.io + Supabase
  * ============================================================================
  * Features:
  * 1. Connects to Google Drive using `googleapis` & Service Account (`credentials.json`)
  * 2. Connects to Supabase using `@supabase/supabase-js` for metadata & deduplication
- * 3. Connects to Cloudflare R2 using `@aws-sdk/client-s3` for binary file storage
+ * 3. Connects to ImageKit.io using `imagekit` SDK for binary file storage
  * 4. Performs a recursive flat scan across all nested folders
  * 5. Robust regex parsing for Course Codes (e.g., 'CSC 303'), Levels ('300L'),
  *    Material Types ('Past Question' vs 'Course Material'), and clean Titles
  * 6. Master Course allocation: Queries master `courses` table or prefix mapping
  *    to allocate to official "Mother Department" and prevent cross-dept duplication
  * 7. Computes MD5 checksum before upload to strictly skip duplicate files
- * 8. Downloads binary, uploads to Cloudflare R2 (`R2_BUCKET_NAME`),
- *    and inserts clean metadata + public R2 URL into `course_materials` table
+ * 8. Downloads binary, uploads to ImageKit.io (with >25MB direct Drive fallback),
+ *    and inserts clean metadata + public URLs into `course_materials` & `books`
  * ============================================================================
  */
 
@@ -23,7 +23,7 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { google } from 'googleapis';
 import { createClient } from '@supabase/supabase-js';
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import ImageKit from 'imagekit';
 import dotenv from 'dotenv';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -38,11 +38,10 @@ const SUPABASE_URL = process.env.SUPABASE_URL;
 const SUPABASE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
 const GOOGLE_CREDENTIALS_PATH = process.env.GOOGLE_APPLICATION_CREDENTIALS || path.resolve(__dirname, 'credentials.json');
 
-const R2_ACCOUNT_ID = process.env.R2_ACCOUNT_ID;
-const R2_ACCESS_KEY_ID = process.env.R2_ACCESS_KEY_ID;
-const R2_SECRET_ACCESS_KEY = process.env.R2_SECRET_ACCESS_KEY;
-const R2_BUCKET_NAME = process.env.R2_BUCKET_NAME;
-const R2_PUBLIC_BASE_URL = process.env.R2_PUBLIC_BASE_URL;
+const IMAGEKIT_PUBLIC_KEY = process.env.IMAGEKIT_PUBLIC_KEY;
+const IMAGEKIT_PRIVATE_KEY = process.env.IMAGEKIT_PRIVATE_KEY;
+const IMAGEKIT_URL_ENDPOINT = process.env.IMAGEKIT_URL_ENDPOINT;
+const MAX_IMAGEKIT_FILE_SIZE = 25 * 1024 * 1024; // 25 MB ImageKit free raw-file upload limit
 
 // Canonical Mother Department Prefix Dictionary
 const PREFIX_TO_DEPARTMENT = {
@@ -206,16 +205,13 @@ export function parseFilename(fileName) {
 }
 
 /**
- * Creates a configured S3-compatible client for Cloudflare R2
+ * Creates a configured ImageKit client
  */
-function createR2Client() {
-  return new S3Client({
-    region: 'auto',
-    endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-    credentials: {
-      accessKeyId: R2_ACCESS_KEY_ID,
-      secretAccessKey: R2_SECRET_ACCESS_KEY,
-    },
+function createImageKitClient() {
+  return new ImageKit({
+    publicKey: IMAGEKIT_PUBLIC_KEY,
+    privateKey: IMAGEKIT_PRIVATE_KEY,
+    urlEndpoint: IMAGEKIT_URL_ENDPOINT,
   });
 }
 
@@ -318,11 +314,9 @@ Options:
 Environment Variables (.env):
   SUPABASE_URL                    Your Supabase project URL
   SUPABASE_SERVICE_ROLE_KEY       Your Supabase service role key (or ANON key)
-  R2_ACCOUNT_ID                   Cloudflare Account ID
-  R2_ACCESS_KEY_ID                Cloudflare R2 Access Key ID
-  R2_SECRET_ACCESS_KEY            Cloudflare R2 Secret Access Key
-  R2_BUCKET_NAME                  Cloudflare R2 Bucket Name
-  R2_PUBLIC_BASE_URL              Public base URL for R2 bucket (e.g., https://pub-xxx.r2.dev)
+  IMAGEKIT_PUBLIC_KEY             ImageKit public API key
+  IMAGEKIT_PRIVATE_KEY            ImageKit private API key (server-only)
+  IMAGEKIT_URL_ENDPOINT           ImageKit URL endpoint (e.g., https://ik.imagekit.io/your_id)
   GOOGLE_APPLICATION_CREDENTIALS  Path to Service Account credentials.json
   GOOGLE_DRIVE_FOLDER_ID          Default Google Drive folder ID or share URL
 `);
@@ -350,10 +344,10 @@ Environment Variables (.env):
     process.exit(1);
   }
 
-  // Validate Cloudflare R2 (required for non-dry-run uploads)
-  if (!isDryRun && (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET_NAME || !R2_PUBLIC_BASE_URL)) {
-    console.error('❌ Error: Cloudflare R2 credentials are missing.');
-    console.error('Please configure R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME, and R2_PUBLIC_BASE_URL in .env.');
+  // Validate ImageKit (required for non-dry-run uploads)
+  if (!isDryRun && (!IMAGEKIT_PUBLIC_KEY || !IMAGEKIT_PRIVATE_KEY || !IMAGEKIT_URL_ENDPOINT)) {
+    console.error('❌ Error: ImageKit credentials are missing.');
+    console.error('Please configure IMAGEKIT_PUBLIC_KEY, IMAGEKIT_PRIVATE_KEY, and IMAGEKIT_URL_ENDPOINT in .env.');
     process.exit(1);
   }
 
@@ -389,9 +383,9 @@ Environment Variables (.env):
     auth: { persistSession: false },
   });
 
-  const r2Client = !isDryRun ? createR2Client() : null;
+  const imagekit = !isDryRun ? createImageKitClient() : null;
   if (!isDryRun) {
-    console.log(`[Init] Cloudflare R2 configured for bucket: ${R2_BUCKET_NAME}`);
+    console.log(`[Init] ImageKit configured for endpoint: ${IMAGEKIT_URL_ENDPOINT}`);
   }
 
   // Preload Master Courses Catalog
@@ -546,22 +540,31 @@ Environment Variables (.env):
         continue;
       }
 
-      // Step D: Upload to Cloudflare R2
-      const sanitizedCourseFolder = parsed.courseCode ? parsed.courseCode.replace(/\s+/g, '_') : 'GENERAL';
-      const sanitizedName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
-      const objectKey = `${sanitizedCourseFolder}/${md5Hash}-${sanitizedName}`;
+      // Step D & E: Upload to ImageKit.io (with >25 MB Google Drive fallback)
+      const courseFolder = parsed.courseCode ? parsed.courseCode.replace(/\s+/g, '_') : 'GENERAL';
+      const sanitizedFileName = file.name.replace(/[^a-zA-Z0-9.-]/g, '_');
 
-      await r2Client.send(
-        new PutObjectCommand({
-          Bucket: R2_BUCKET_NAME,
-          Key: objectKey,
-          Body: fileBuffer,
-          ContentType: contentType,
-        })
-      );
+      let fileUrl;
+      let downloadUrl;
+      let fileKey;
 
-      // Step E: Build Public R2 URL
-      const publicUrl = `${R2_PUBLIC_BASE_URL.replace(/\/$/, '')}/${objectKey}`;
+      if (fileBuffer.length > MAX_IMAGEKIT_FILE_SIZE) {
+        const sizeMb = (fileBuffer.length / (1024 * 1024)).toFixed(2);
+        console.log(`  ⚠️ [LARGE FILE > 25MB] (${sizeMb} MB) Skipping ImageKit upload; storing direct Google Drive URLs.`);
+        fileUrl = `https://drive.google.com/file/d/${file.id}/view`;
+        downloadUrl = `https://drive.google.com/uc?export=download&id=${file.id}`;
+        fileKey = `drive:${file.id}`;
+      } else {
+        const uploadResponse = await imagekit.upload({
+          file: fileBuffer,
+          fileName: sanitizedFileName,
+          folder: `/dlcf-e-library/${courseFolder}`,
+          useUniqueFileName: true,
+        });
+        fileUrl = uploadResponse.url;
+        downloadUrl = uploadResponse.url;
+        fileKey = uploadResponse.filePath || uploadResponse.fileId;
+      }
 
       // Step F: Insert Clean Metadata into `course_materials`
       const payload = {
@@ -572,9 +575,9 @@ Environment Variables (.env):
         department: canonicalDepartment,
         level: canonicalLevel,
         material_type: isNovel ? 'Novel' : parsed.materialType,
-        file_url: publicUrl,
-        download_url: publicUrl,
-        file_key: objectKey,
+        file_url: fileUrl,
+        download_url: downloadUrl,
+        file_key: fileKey,
         file_name: file.name,
         file_size: fileBuffer.length,
         mime_type: contentType,
@@ -609,10 +612,10 @@ Environment Variables (.env):
           course_code: isNovel ? '' : (parsed.courseCode || ''),
           course_title: parsed.title,
           material_type: isNovel ? 'Novel' : parsed.materialType,
-          download_url: publicUrl,
+          download_url: downloadUrl,
           cover_url: `https://picsum.photos/seed/${encodeURIComponent(parsed.courseCode || 'book')}/400/600`,
           description: isNovel ? 'Christian Novel' : `Google Drive Ingestion: ${file.name}`,
-          file_key: objectKey,
+          file_key: fileKey,
           file_name: file.name,
           file_size: fileBuffer.length,
           mime_type: contentType,

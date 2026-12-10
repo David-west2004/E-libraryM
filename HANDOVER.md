@@ -1,6 +1,6 @@
 # DLCF E-Library — Fresh-Start Handover & Migration Guide
 
-This guide walks through setting up the **DLCF E-Library** on a brand-new Supabase project (owned by the fellowship's account) paired with **Cloudflare R2** for all file storage.
+This guide walks through setting up the **DLCF E-Library** on a brand-new Supabase project (owned by the fellowship's account) paired with **ImageKit.io** (card-free) for all file storage.
 
 ---
 
@@ -11,7 +11,7 @@ This guide walks through setting up the **DLCF E-Library** on a brand-new Supaba
 3. Wait for the database to finish provisioning.
 4. Open **SQL Editor** in the left sidebar, click **New query**, paste the entire contents of [`supabase/fresh-start-schema.sql`](./supabase/fresh-start-schema.sql), and click **Run**.
    - This script is idempotent and creates all required tables (`users`, `courses`, `course_materials`, `books`, `registration_links`, `quiz_questions`, `quiz_attempts`, `user_streaks`), indexes, the `weekly_leaderboard` view, and RLS policies.
-   - No Supabase Storage buckets are created—all PDFs and cover images are stored in Cloudflare R2.
+   - No Supabase Storage buckets are created—all PDFs and cover images are stored in ImageKit.io (with direct Google Drive links as a fallback for files > 25 MB).
 
 ---
 
@@ -38,18 +38,14 @@ WHERE email = 'admin@dlcf.org';
 
 ---
 
-## 3. Configure Cloudflare R2 Storage
+## 3. Configure ImageKit.io Storage (Card-Free)
 
-1. Log in to the [Cloudflare Dashboard](https://dash.cloudflare.com/) -> **R2 Object Storage**.
-2. Create a bucket (e.g., `dlcf-e-library`).
-3. Enable **Public Access** on the bucket (either via an `r2.dev` public URL or a custom domain like `https://cdn.dlcf-el.example.com`). Copy this base URL as `R2_PUBLIC_BASE_URL`.
-4. Go to **Manage R2 API Tokens** -> **Create API Token** with **Object Read & Write** permissions for your bucket.
-5. Record:
-   - `R2_ACCOUNT_ID`
-   - `R2_ACCESS_KEY_ID`
-   - `R2_SECRET_ACCESS_KEY`
-   - `R2_BUCKET_NAME`
-   - `R2_PUBLIC_BASE_URL`
+1. Create a free account at [ImageKit.io](https://imagekit.io/) using the **fellowship's official email account** (no credit card required).
+2. In the ImageKit Dashboard, open **Developer Options** in the left sidebar -> **API Keys**.
+3. Copy the 3 keys from that page:
+   - `IMAGEKIT_PUBLIC_KEY` (**Public Key**)
+   - `IMAGEKIT_PRIVATE_KEY` (**Private Key** — keep secret, server-only)
+   - `IMAGEKIT_URL_ENDPOINT` (**URL-endpoint**, e.g. `https://ik.imagekit.io/your_imagekit_id`)
 
 ---
 
@@ -64,24 +60,22 @@ Copy `.env.example` to `.env` inside `E-library/` and fill in the new credential
   - `SUPABASE_SERVICE_ROLE_KEY`
   - `VITE_SUPABASE_URL` (same as `SUPABASE_URL`)
   - `VITE_SUPABASE_ANON_KEY` (same as `SUPABASE_ANON_KEY`)
-- **Cloudflare R2**:
-  - `R2_ACCOUNT_ID`
-  - `R2_ACCESS_KEY_ID`
-  - `R2_SECRET_ACCESS_KEY`
-  - `R2_BUCKET_NAME`
-  - `R2_PUBLIC_BASE_URL`
+- **ImageKit.io** (found in ImageKit Dashboard -> **Developer Options** -> **API Keys**):
+  - `IMAGEKIT_PUBLIC_KEY`
+  - `IMAGEKIT_PRIVATE_KEY`
+  - `IMAGEKIT_URL_ENDPOINT`
 
-> **Security:** Never prefix `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, or `SUPABASE_SERVICE_ROLE_KEY` with `VITE_`. They must remain server-only.
+> **Security:** Never prefix `IMAGEKIT_PRIVATE_KEY` or `SUPABASE_SERVICE_ROLE_KEY` with `VITE_`. They must remain server-only.
 
 ### Vercel Production Environment Variables
 1. Open your project in the [Vercel Dashboard](https://vercel.com/) -> **Settings** -> **Environment Variables**.
 2. Replace the old Supabase variables (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`) with the new fellowship Supabase project values.
-3. Add the Cloudflare R2 variables (`R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `R2_PUBLIC_BASE_URL`).
+3. Add the ImageKit variables (`IMAGEKIT_PUBLIC_KEY`, `IMAGEKIT_PRIVATE_KEY`, `IMAGEKIT_URL_ENDPOINT`).
 4. Trigger a **Redeploy** so both the Vite frontend bundle and the serverless API (`/api/*`) pick up the updated environment variables.
 
 ---
 
-## 5. Run Bulk Google Drive Ingestion into Cloudflare R2
+## 5. Run Bulk Google Drive Ingestion into ImageKit.io
 
 Once `.env` is configured and `credentials.json` (Google Service Account key) is in place:
 
@@ -89,8 +83,8 @@ Once `.env` is configured and `credentials.json` (Google Service Account key) is
 # Dry-run first to verify parsing and counts
 node ingest-drive.js --dry-run
 
-# Run full ingestion (downloads from Drive -> uploads to R2 -> inserts metadata into Supabase)
+# Run full ingestion (downloads from Drive -> uploads to ImageKit -> inserts metadata into Supabase)
 node ingest-drive.js
 ```
 
-Duplicate files are automatically skipped using `drive_file_id` and MD5 `file_hash`.
+Duplicate files are automatically skipped using `drive_file_id` and MD5 `file_hash`. Files larger than 25 MB (ImageKit's free raw-file upload limit) automatically skip ImageKit upload and store direct Google Drive view/download URLs so ingestion never fails on large textbooks.
