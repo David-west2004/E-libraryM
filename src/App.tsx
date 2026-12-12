@@ -1343,17 +1343,19 @@ export default function App() {
       }
     }
 
-    const updates: any = {
+    const description = formData.get('description');
+    const updates: Record<string, any> = {
       title,
-      author: formData.get('author'),
       category,
-      department: formData.get('department'),
-      level: formData.get('level'),
+      department: formData.get('department') ?? '',
+      level: formData.get('level') ?? '',
       course_code: courseCode,
-      course_title: formData.get('course_title'),
+      course_title: formData.get('course_title') ?? '',
       material_type: detectedMaterialType,
-      description: formData.get('description'),
     };
+    if (description !== null) {
+      updates.description = description;
+    }
 
     setLoading(true);
     try {

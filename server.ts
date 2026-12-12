@@ -1691,17 +1691,19 @@ app.use((req, res, next) => {
       const updateData: any = {};
       const allowed = ['title', 'category', 'department', 'level', 'course_code', 'course_title', 'material_type', 'description', 'download_url', 'file_url', 'cover_url'];
       for (const key of allowed) {
-        if (req.body[key] !== undefined) updateData[key] = req.body[key];
+        if (req.body[key] !== undefined && req.body[key] !== null) updateData[key] = req.body[key];
       }
       if (updateData.download_url && !updateData.file_url) {
         updateData.file_url = updateData.download_url;
       }
 
-      const { error } = await supabase
+      let updatedMaterialRows: any[] = [];
+      const { data: matData, error } = await supabase
         .from('course_materials')
         .update(updateData)
-        .eq('id', id);
-      
+        .eq('id', id)
+        .select('id, download_url, file_url');
+
       if (error) {
         console.warn('[Admin] Update error on course_materials, retrying with core columns:', error.message);
         const coreCols = ['title', 'category', 'department', 'level', 'course_code', 'material_type', 'file_url', 'download_url'];
@@ -1709,8 +1711,50 @@ app.use((req, res, next) => {
         for (const k of coreCols) {
           if (updateData[k] !== undefined) coreData[k] = updateData[k];
         }
-        const { error: coreErr } = await supabase.from('course_materials').update(coreData).eq('id', id);
+        const { data: coreRows, error: coreErr } = await supabase
+          .from('course_materials')
+          .update(coreData)
+          .eq('id', id)
+          .select('id, download_url, file_url');
         if (coreErr) throw coreErr;
+        updatedMaterialRows = coreRows || [];
+      } else {
+        updatedMaterialRows = matData || [];
+      }
+
+      // Also update legacy `books` table (by id, or by download_url if synced with a different id)
+      const bookAllowed = ['title', 'category', 'department', 'level', 'course_code', 'course_title', 'material_type', 'description', 'download_url', 'cover_url'];
+      const bookUpdateData: any = {};
+      for (const key of bookAllowed) {
+        if (updateData[key] !== undefined) bookUpdateData[key] = updateData[key];
+      }
+
+      let updatedBookRows: any[] = [];
+      if (Object.keys(bookUpdateData).length > 0) {
+        try {
+          const { data: bookData, error: bookErr } = await supabase
+            .from('books')
+            .update(bookUpdateData)
+            .eq('id', id)
+            .select('id');
+          if (!bookErr && bookData) {
+            updatedBookRows = bookData;
+          }
+
+          const linkedDownloadUrl = updatedMaterialRows[0]?.download_url || updatedMaterialRows[0]?.file_url;
+          if (updatedBookRows.length === 0 && linkedDownloadUrl) {
+            await supabase
+              .from('books')
+              .update(bookUpdateData)
+              .eq('download_url', linkedDownloadUrl);
+          }
+        } catch (bookSyncErr) {
+          // Safe to ignore if legacy books table was dropped
+        }
+      }
+
+      if (updatedMaterialRows.length === 0 && updatedBookRows.length === 0) {
+        return res.status(404).json({ error: 'Material not found in database.' });
       }
 
       res.json({ success: true });
