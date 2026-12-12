@@ -1,4 +1,5 @@
 import { Book, BookCategory, Department } from './types';
+import { resolveMaterialCoverUrl } from './utils/coverUrl';
 
 export const LASU_FACULTIES_AND_SCHOOLS = [
   'Faculty of Computing and Information Technology',
@@ -227,7 +228,13 @@ export const INITIAL_BOOKS: Book[] = [
     title: 'Introduction to Algorithms',
     category: BookCategory.ACADEMIC,
     description: 'A comprehensive guide to algorithms and data structures.',
-    coverUrl: getFallbackCover('CSC 201', 'Introduction to Algorithms', 'Academic', 'Computer Science'),
+    coverUrl: resolveMaterialCoverUrl({
+      id: '1',
+      courseCode: 'CSC 201',
+      title: 'Introduction to Algorithms',
+      department: 'Computer Science',
+      imagekitEndpoint: import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT,
+    }),
     downloadUrl: '#',
     department: 'Computer Science',
     courseCode: 'CSC 201',
@@ -239,7 +246,11 @@ export const INITIAL_BOOKS: Book[] = [
     title: 'The Pilgrim\'s Progress',
     category: BookCategory.CHRISTIAN_NOVEL,
     description: 'A classic Christian allegory of the soul\'s journey.',
-    coverUrl: getFallbackCover('', 'The Pilgrim\'s Progress', 'Christian Novel'),
+    coverUrl: resolveMaterialCoverUrl({
+      id: '2',
+      title: 'The Pilgrim\'s Progress',
+      imagekitEndpoint: import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT,
+    }),
     downloadUrl: '#',
   },
   {
@@ -247,7 +258,13 @@ export const INITIAL_BOOKS: Book[] = [
     title: 'Calculus: Early Transcendentals',
     category: BookCategory.ACADEMIC,
     description: 'Essential calculus concepts for science and engineering.',
-    coverUrl: getFallbackCover('MTH 101', 'Calculus: Early Transcendentals', 'Academic', 'Mathematics'),
+    coverUrl: resolveMaterialCoverUrl({
+      id: '3',
+      courseCode: 'MTH 101',
+      title: 'Calculus: Early Transcendentals',
+      department: 'Mathematics',
+      imagekitEndpoint: import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT,
+    }),
     downloadUrl: '#',
     department: 'Mathematics',
     courseCode: 'MTH 101',
@@ -259,7 +276,11 @@ export const INITIAL_BOOKS: Book[] = [
     title: 'In His Steps',
     category: BookCategory.CHRISTIAN_NOVEL,
     description: 'What would Jesus do? A challenge to modern discipleship.',
-    coverUrl: getFallbackCover('', 'In His Steps', 'Christian Novel'),
+    coverUrl: resolveMaterialCoverUrl({
+      id: '4',
+      title: 'In His Steps',
+      imagekitEndpoint: import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT,
+    }),
     downloadUrl: '#',
   },
   {
@@ -267,7 +288,13 @@ export const INITIAL_BOOKS: Book[] = [
     title: 'Digital Logic Design',
     category: BookCategory.ACADEMIC,
     description: 'Fundamentals of digital systems and logic gates.',
-    coverUrl: getFallbackCover('EEG 202', 'Digital Logic Design', 'Academic', 'Mechanical Engineering'),
+    coverUrl: resolveMaterialCoverUrl({
+      id: '5',
+      courseCode: 'EEG 202',
+      title: 'Digital Logic Design',
+      department: 'Mechanical Engineering',
+      imagekitEndpoint: import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT,
+    }),
     downloadUrl: '#',
     department: 'Mechanical Engineering',
     courseCode: 'EEG 202',
@@ -279,7 +306,11 @@ export const INITIAL_BOOKS: Book[] = [
     title: 'The Screwtape Letters',
     category: BookCategory.CHRISTIAN_NOVEL,
     description: 'A satirical look at spiritual warfare through demonic correspondence.',
-    coverUrl: getFallbackCover('', 'The Screwtape Letters', 'Christian Novel'),
+    coverUrl: resolveMaterialCoverUrl({
+      id: '6',
+      title: 'The Screwtape Letters',
+      imagekitEndpoint: import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT,
+    }),
     downloadUrl: '#',
   },
 ];

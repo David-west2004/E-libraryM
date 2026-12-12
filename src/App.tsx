@@ -37,6 +37,7 @@ import {
 import * as pdfjsLib from 'pdfjs-dist';
 import { Book, BookCategory, Department, FilterState, User } from './types';
 import { INITIAL_BOOKS, DEFAULT_DEPARTMENTS, LASU_FACULTIES_AND_SCHOOLS, LEVELS, getFallbackCover } from './constants';
+import { resolveMaterialCoverUrl } from './utils/coverUrl';
 import { supabase, getResetPasswordRedirectUrl } from './supabaseClient';
 
 // Slideshow / landing showcase images
@@ -349,7 +350,15 @@ export default function App() {
         return {
           ...b,
           description: cleanDescription,
-          coverUrl: b.cover_url || b.coverUrl || metadata.cover_url || getFallbackCover(cCode, cTitle, cat, dept, b.id),
+          coverUrl: resolveMaterialCoverUrl({
+            id: b.id,
+            slug: b.slug,
+            title: cTitle || b.title,
+            courseCode: cCode,
+            department: dept,
+            existingCoverUrl: b.cover_url || b.coverUrl || metadata.cover_url,
+            imagekitEndpoint: import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT,
+          }),
           downloadUrl: b.download_url || b.downloadUrl || metadata.download_url,
           courseCode: cCode,
           courseTitle: cTitle,
@@ -959,7 +968,15 @@ export default function App() {
             const dept = b.department || '';
             return {
               ...b,
-              coverUrl: b.cover_url || b.coverUrl || getFallbackCover(cCode, cTitle, cat, dept),
+              coverUrl: resolveMaterialCoverUrl({
+                id: b.id,
+                slug: b.slug,
+                title: cTitle || b.title,
+                courseCode: cCode,
+                department: dept,
+                existingCoverUrl: b.cover_url || b.coverUrl,
+                imagekitEndpoint: import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT,
+              }),
               downloadUrl: b.download_url || b.downloadUrl,
               courseCode: cCode,
               courseTitle: cTitle
@@ -1548,7 +1565,14 @@ export default function App() {
             count: 0,
             department: book.department || '',
             level: book.level || '',
-            coverUrl: book.coverUrl || getFallbackCover(book.courseCode, book.courseTitle || book.title, book.category, book.department, book.id)
+            coverUrl: resolveMaterialCoverUrl({
+              id: book.id,
+              title: book.courseTitle || book.title,
+              courseCode: book.courseCode,
+              department: book.department,
+              existingCoverUrl: book.coverUrl,
+              imagekitEndpoint: import.meta.env.VITE_IMAGEKIT_URL_ENDPOINT,
+            })
           };
         }
         groups[book.courseCode].count++;
@@ -2802,7 +2826,7 @@ export default function App() {
                                 <img 
                                   src={book.coverUrl} 
                                   alt={book.title}
-                                  onError={(e) => { e.currentTarget.src = getFallbackCover(book.courseCode, book.title, book.category, book.department, book.id); }}
+                                  onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = getFallbackCover(book.courseCode, book.title, book.category, book.department, book.id); }}
                                   className="w-10 h-14 object-cover rounded-lg shadow-sm flex-shrink-0" 
                                   referrerPolicy="no-referrer" 
                                 />
@@ -2968,7 +2992,7 @@ export default function App() {
                         <img 
                           src={course.coverUrl} 
                           alt={course.title}
-                          onError={(e) => { e.currentTarget.src = getFallbackCover(course.code, course.title, BookCategory.ACADEMIC, course.department); }}
+                          onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = getFallbackCover(course.code, course.title, BookCategory.ACADEMIC, course.department); }}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                           referrerPolicy="no-referrer"
                         />
@@ -3020,7 +3044,7 @@ export default function App() {
                         <img 
                           src={book.coverUrl} 
                           alt={book.title}
-                          onError={(e) => { e.currentTarget.src = getFallbackCover(book.courseCode, book.title, book.category, book.department, book.id); }}
+                          onError={(e) => { e.currentTarget.onerror = null; e.currentTarget.src = getFallbackCover(book.courseCode, book.title, book.category, book.department, book.id); }}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                           referrerPolicy="no-referrer"
                         />
