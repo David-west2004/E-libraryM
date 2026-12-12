@@ -35,8 +35,8 @@ import {
   RefreshCw
 } from 'lucide-react';
 import * as pdfjsLib from 'pdfjs-dist';
-import { Book, BookCategory, FilterState, User } from './types';
-import { INITIAL_BOOKS, DEPARTMENTS, LEVELS, getFallbackCover } from './constants';
+import { Book, BookCategory, Department, FilterState, User } from './types';
+import { INITIAL_BOOKS, DEFAULT_DEPARTMENTS, LASU_FACULTIES_AND_SCHOOLS, LEVELS, getFallbackCover } from './constants';
 import { supabase, getResetPasswordRedirectUrl } from './supabaseClient';
 
 // Slideshow / landing showcase images
@@ -236,6 +236,11 @@ export default function App() {
   
   // Library State
   const [books, setBooks] = useState<Book[]>([]);
+  const [departments, setDepartments] = useState<Department[]>(DEFAULT_DEPARTMENTS);
+  const [newDeptName, setNewDeptName] = useState('');
+  const [newDeptFaculty, setNewDeptFaculty] = useState(LASU_FACULTIES_AND_SCHOOLS[0]);
+  const [customFaculty, setCustomFaculty] = useState('');
+  const [addingDept, setAddingDept] = useState(false);
   const [filters, setFilters] = useState<FilterState>({
     search: '',
     category: BookCategory.ACADEMIC, // Default to Academic
@@ -344,7 +349,7 @@ export default function App() {
         return {
           ...b,
           description: cleanDescription,
-          coverUrl: b.cover_url || b.coverUrl || metadata.cover_url || getFallbackCover(cCode, cTitle, cat, dept),
+          coverUrl: b.cover_url || b.coverUrl || metadata.cover_url || getFallbackCover(cCode, cTitle, cat, dept, b.id),
           downloadUrl: b.download_url || b.downloadUrl || metadata.download_url,
           courseCode: cCode,
           courseTitle: cTitle,
@@ -362,8 +367,22 @@ export default function App() {
     }
   };
 
+  const fetchDepartments = async () => {
+    try {
+      const res = await fetch('/api/departments');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data) && data.length > 0) {
+        setDepartments(data);
+      }
+    } catch (err) {
+      console.warn('Failed to fetch dynamic departments, using defaults:', err);
+    }
+  };
+
   useEffect(() => {
     fetchBooks();
+    fetchDepartments();
   }, []);
 
   // Listen for Supabase Auth PASSWORD_RECOVERY and capture recovery token from URL hash/query
@@ -1376,6 +1395,107 @@ export default function App() {
     }
   };
 
+  const handleAddDepartment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user?.id) {
+      showToast('You must be signed in as an admin.', 'error');
+      return;
+    }
+    const cleanName = newDeptName.trim().replace(/\s+/g, ' ');
+    const targetFaculty =
+      newDeptFaculty === '__custom__' ? customFaculty.trim().replace(/\s+/g, ' ') : newDeptFaculty;
+
+    if (!cleanName || !targetFaculty) {
+      showToast('Please enter both department name and faculty/school.', 'error');
+      return;
+    }
+
+    setAddingDept(true);
+    try {
+      const res = await fetch('/api/admin/departments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: cleanName,
+          faculty_or_school: targetFaculty,
+          requesterId: user.id,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || 'Failed to add department', 'error');
+        return;
+      }
+
+      if (data.department) {
+        setDepartments(prev =>
+          [...prev, data.department].sort((a, b) =>
+            a.faculty_or_school === b.faculty_or_school
+              ? a.name.localeCompare(b.name)
+              : a.faculty_or_school.localeCompare(b.faculty_or_school)
+          )
+        );
+      } else {
+        await fetchDepartments();
+      }
+      setNewDeptName('');
+      setCustomFaculty('');
+      showToast(`Added "${cleanName}" to ${targetFaculty}!`);
+    } catch (err) {
+      showToast('Connection error while adding department.', 'error');
+    } finally {
+      setAddingDept(false);
+    }
+  };
+
+  const { groupedDepartments, legacyDepartments } = useMemo(() => {
+    const groups: Record<string, Department[]> = {};
+    const knownNames = new Set<string>();
+
+    for (const dept of departments) {
+      const faculty = dept.faculty_or_school || 'Other Faculties & Schools';
+      if (!groups[faculty]) groups[faculty] = [];
+      groups[faculty].push(dept);
+      knownNames.add(dept.name.trim().toLowerCase());
+    }
+
+    const legacySet = new Set<string>();
+    for (const b of books) {
+      const d = (b.department || '').trim();
+      if (d && !knownNames.has(d.toLowerCase())) {
+        legacySet.add(d);
+      }
+    }
+
+    return {
+      groupedDepartments: Object.entries(groups).sort(([a], [b]) => a.localeCompare(b)),
+      legacyDepartments: Array.from(legacySet).sort((a, b) => a.localeCompare(b)),
+    };
+  }, [departments, books]);
+
+  const renderDepartmentOptions = (includeLegacy = true) => (
+    <>
+      {groupedDepartments.map(([faculty, deptList]) => (
+        <optgroup key={faculty} label={faculty}>
+          {deptList.map(dept => (
+            <option key={dept.slug || dept.name} value={dept.name}>
+              {dept.name}
+            </option>
+          ))}
+        </optgroup>
+      ))}
+      {includeLegacy && legacyDepartments.length > 0 && (
+        <optgroup label="Legacy / Existing Material Departments">
+          {legacyDepartments.map(dept => (
+            <option key={`legacy-${dept}`} value={dept}>
+              {dept}
+            </option>
+          ))}
+        </optgroup>
+      )}
+    </>
+  );
+
   const filteredBooks = useMemo(() => {
     return books.filter((book) => {
       const matchesSearch = 
@@ -1428,7 +1548,7 @@ export default function App() {
             count: 0,
             department: book.department || '',
             level: book.level || '',
-            coverUrl: book.coverUrl || getFallbackCover(book.courseCode, book.courseTitle || book.title, book.category, book.department)
+            coverUrl: book.coverUrl || getFallbackCover(book.courseCode, book.courseTitle || book.title, book.category, book.department, book.id)
           };
         }
         groups[book.courseCode].count++;
@@ -2382,7 +2502,7 @@ export default function App() {
                             required
                             className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all"
                           >
-                            {DEPARTMENTS.map(dept => <option key={dept} value={dept}>{dept}</option>)}
+                            {renderDepartmentOptions(false)}
                           </select>
                         </div>
 
@@ -2445,9 +2565,9 @@ export default function App() {
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-              {/* Add Book Form */}
-              <div className="lg:col-span-1">
-                <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden sticky top-24">
+              {/* Add Book Form + Add Department Form */}
+              <div className="lg:col-span-1 space-y-6">
+                <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden">
                   <div className="p-6 border-b border-slate-100 flex items-center gap-3">
                     <div className="bg-emerald-100 p-2 rounded-xl">
                       <Plus className="w-5 h-5 text-emerald-600" />
@@ -2512,7 +2632,7 @@ export default function App() {
                             <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 ml-1">Dept</label>
                             <select name="department" required className="w-full px-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none">
                               <option value="">Select Dept</option>
-                              {DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
+                              {renderDepartmentOptions(false)}
                             </select>
                           </div>
                           <div>
@@ -2548,6 +2668,92 @@ export default function App() {
                         </>
                       ) : (
                         'Upload Material'
+                      )}
+                    </button>
+                  </form>
+                </div>
+
+                {/* Add LASU Department Dynamically */}
+                <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden">
+                  <div className="p-6 border-b border-slate-100 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="bg-indigo-100 p-2 rounded-xl">
+                        <GraduationCap className="w-5 h-5 text-indigo-600" />
+                      </div>
+                      <div>
+                        <h2 className="text-lg font-bold text-slate-800">Add Department</h2>
+                        <p className="text-xs text-slate-400">Appears immediately in all selectors</p>
+                      </div>
+                    </div>
+                    <span className="px-2.5 py-1 bg-indigo-50 text-indigo-700 text-xs font-bold rounded-full">
+                      {departments.length}
+                    </span>
+                  </div>
+                  <form onSubmit={handleAddDepartment} className="p-6 space-y-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 ml-1">
+                        Faculty / School
+                      </label>
+                      <select
+                        value={newDeptFaculty}
+                        onChange={(e) => setNewDeptFaculty(e.target.value)}
+                        required
+                        className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                      >
+                        {LASU_FACULTIES_AND_SCHOOLS.map((fac) => (
+                          <option key={fac} value={fac}>
+                            {fac}
+                          </option>
+                        ))}
+                        <option value="__custom__">+ Other Faculty / School...</option>
+                      </select>
+                    </div>
+
+                    {newDeptFaculty === '__custom__' && (
+                      <div>
+                        <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 ml-1">
+                          Custom Faculty / School Name
+                        </label>
+                        <input
+                          type="text"
+                          value={customFaculty}
+                          onChange={(e) => setCustomFaculty(e.target.value)}
+                          required
+                          placeholder="e.g., Faculty of Environmental Sciences"
+                          className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block text-xs font-bold text-slate-400 uppercase tracking-wider mb-1.5 ml-1">
+                        Department Name
+                      </label>
+                      <input
+                        type="text"
+                        value={newDeptName}
+                        onChange={(e) => setNewDeptName(e.target.value)}
+                        required
+                        placeholder="e.g., Architecture"
+                        className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={addingDept}
+                      className="w-full bg-indigo-600 text-white py-3 rounded-xl font-bold shadow-lg shadow-indigo-600/20 hover:bg-indigo-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                    >
+                      {addingDept ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          Adding Department...
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-4 h-4" />
+                          Add Department
+                        </>
                       )}
                     </button>
                   </form>
@@ -2596,7 +2802,7 @@ export default function App() {
                                 <img 
                                   src={book.coverUrl} 
                                   alt={book.title}
-                                  onError={(e) => { e.currentTarget.src = getFallbackCover(book.courseCode, book.title, book.category, book.department); }}
+                                  onError={(e) => { e.currentTarget.src = getFallbackCover(book.courseCode, book.title, book.category, book.department, book.id); }}
                                   className="w-10 h-14 object-cover rounded-lg shadow-sm flex-shrink-0" 
                                   referrerPolicy="no-referrer" 
                                 />
@@ -2683,7 +2889,7 @@ export default function App() {
                         onChange={(e) => setFilters({ ...filters, department: e.target.value })}
                       >
                         <option value="All">All Departments</option>
-                        {DEPARTMENTS.map(dept => <option key={dept} value={dept}>{dept}</option>)}
+                        {renderDepartmentOptions(true)}
                       </select>
                     </section>
 
@@ -2814,7 +3020,7 @@ export default function App() {
                         <img 
                           src={book.coverUrl} 
                           alt={book.title}
-                          onError={(e) => { e.currentTarget.src = getFallbackCover(book.courseCode, book.title, book.category, book.department); }}
+                          onError={(e) => { e.currentTarget.src = getFallbackCover(book.courseCode, book.title, book.category, book.department, book.id); }}
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                           referrerPolicy="no-referrer"
                         />
@@ -3067,7 +3273,7 @@ export default function App() {
                         onChange={(e) => setFilters({ ...filters, department: e.target.value })}
                       >
                         <option value="All">All Departments</option>
-                        {DEPARTMENTS.map(dept => <option key={dept} value={dept}>{dept}</option>)}
+                        {renderDepartmentOptions(true)}
                       </select>
                     </section>
 
@@ -3217,7 +3423,7 @@ export default function App() {
                       className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-2xl text-sm focus:outline-none"
                     >
                       <option value="">None</option>
-                      {DEPARTMENTS.map(d => <option key={d} value={d}>{d}</option>)}
+                      {renderDepartmentOptions(true)}
                     </select>
                   </div>
 

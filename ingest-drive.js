@@ -43,84 +43,171 @@ const IMAGEKIT_PRIVATE_KEY = process.env.IMAGEKIT_PRIVATE_KEY;
 const IMAGEKIT_URL_ENDPOINT = process.env.IMAGEKIT_URL_ENDPOINT;
 const MAX_IMAGEKIT_FILE_SIZE = 25 * 1024 * 1024; // 25 MB ImageKit free raw-file upload limit
 
-// Canonical Mother Department Prefix Dictionary
+// Canonical Mother Department Prefix Dictionary (LASU Faculties & Schools)
 const PREFIX_TO_DEPARTMENT = {
-  // Faculty of Sciences
+  // Faculty of Computing and Information Technology
   CSC: 'Computer Science',
   CMP: 'Computer Science',
   CIT: 'Computer Science',
   ICT: 'Computer Science',
+
+  // Faculty of Science
   MTH: 'Mathematics',
   MAT: 'Mathematics',
   PHY: 'Physics',
   CHM: 'Chemistry',
   BIO: 'Botany',
   BOT: 'Botany',
-  ZOO: 'Zoology',
+  ZOO: 'Zoology and Environmental Biology',
   BCH: 'Biochemistry',
   MCB: 'Microbiology',
+  FIS: 'Fisheries',
 
   // Faculty of Engineering
-  EEG: 'Mechanical Engineering',
-  EEE: 'Mechanical Engineering',
-  MEE: 'Mechanical Engineering',
-  CHE: 'Chemical Engineering',
+  AAE: 'Aeronautical and Astronautical Engineering',
+  CPE: 'Chemical and Polymer Engineering',
+  CHE: 'Chemical and Polymer Engineering',
   CVE: 'Civil Engineering',
-
-  // Medical & Health Sciences
-  MED: 'Medicine and Surgery',
-  NUR: 'Nursing',
-  PHA: 'Pharmacy',
-  PCO: 'Pharmacology',
-  MLS: 'Medical Laboratory Science',
+  ECE: 'Electronics and Computer Engineering',
+  EEG: 'Electronics and Computer Engineering',
+  EEE: 'Electronics and Computer Engineering',
+  ISE: 'Industrial and Systems Engineering',
+  MEE: 'Mechanical Engineering',
 
   // Faculty of Management Sciences
   ACC: 'Accounting',
+  BFN: 'Banking and Finance',
   BUS: 'Business Administration',
-  BFN: 'Business Administration',
+  IRP: 'Industrial Relations and Personnel Management',
+  INS: 'Insurance',
+  LGA: 'Local Government Administration and Development Studies',
+  MKT: 'Marketing',
+  PMT: 'Project Management Technology',
   PAD: 'Public Administration',
   PUB: 'Public Administration',
-  INS: 'Insurance',
-  MKT: 'Marketing',
-  IRP: 'Industrial Relations',
 
   // Faculty of Social Sciences
+  CSS: 'Criminology and Security Studies',
   ECO: 'Economics',
-  SOC: 'Sociology',
+  GEO: 'Geography and Planning',
   POS: 'Political Science',
   POL: 'Political Science',
   PSY: 'Psychology',
-  GEO: 'Geography',
+  SWK: 'Social Work',
+  SOC: 'Sociology',
 
   // Faculty of Arts
   ENG: 'English Language',
-  LIT: 'English Language',
-  POR: 'Portuguese',
-  LIN: 'Linguistics',
+  LIT: 'English Literature',
+  FRN: 'Foreign Languages (French, Russian, Arabic, Portuguese)',
+  FRE: 'Foreign Languages (French, Russian, Arabic, Portuguese)',
+  POR: 'Foreign Languages (French, Russian, Arabic, Portuguese)',
+  ARA: 'Foreign Languages (French, Russian, Arabic, Portuguese)',
+  RUS: 'Foreign Languages (French, Russian, Arabic, Portuguese)',
   HIS: 'History and International Studies',
+  LIN: 'Linguistics, African Languages and Communication Arts',
   MUS: 'Music',
-  FRN: 'French',
-  FRE: 'French',
-  THA: 'Theatre Art',
-  CRS: 'Christian Religion',
-  CRK: 'Christian Religion',
-  ISS: 'Islamic Religion',
-  IRK: 'Islamic Religion',
-  ARA: 'Arabic',
+  PHL: 'Philosophy',
+  PHI: 'Philosophy',
+  CRS: 'Religions / Religious Studies',
+  CRK: 'Religions / Religious Studies',
+  ISS: 'Religions / Religious Studies',
+  IRK: 'Religions / Religious Studies',
+  REL: 'Religions / Religious Studies',
+  THA: 'Theatre Arts',
+
+  // Faculty of Education
+  ADE: 'Adult Education',
+  EDU: 'Educational Foundations and Counselling Psychology',
+  EDF: 'Educational Foundations and Counselling Psychology',
+  EDM: 'Educational Management',
+  HKE: 'Human Kinetics and Health Education',
+  PHE: 'Human Kinetics and Health Education',
+  LAS: 'Language, Arts and Social Science Education',
+  STE: 'Science and Technology Education',
 
   // Faculty of Law
-  LAW: 'Common Law',
-  PUL: 'Common Law',
-  PRL: 'Commercial Law',
-  JUR: 'Common Law',
+  LAW: 'Public Law',
+  PUL: 'Public Law',
+  BUL: 'Business Law',
+  CIL: 'Commercial and Industrial Law',
+  PRL: 'Private and Property Law',
+  JUR: 'Jurisprudence and International Law',
 
-  // Faculty of Education & General Studies
+  // Faculty of Basic Medical Sciences
+  ANA: 'Anatomy',
+  BMS: 'Biochemistry (Basic Medical Sciences)',
+  CHP: 'Chemical Pathology',
+  HAE: 'Haematology and Blood Transfusion',
+  MMP: 'Medical Microbiology and Parasitology',
+  PAT: 'Pathology and Forensic Medicine',
+  PCO: 'Pharmacology',
+  PHA: 'Pharmacology',
+  PHS: 'Physiology',
+
+  // Faculty of Clinical Sciences
+  ANS: 'Anaesthesia',
+  BM: 'Behavioural Medicine',
+  CHP_C: 'Community Health and Primary Care',
+  MED: 'Medicine and Surgery (MBBS)',
+  NUR: 'Nursing Science',
+  NSC: 'Nursing Science',
+  OBS: 'Obstetrics and Gynaecology',
+  PED: 'Paediatrics and Child Health',
+
+  // Faculty of Dentistry
+  CDH: 'Child Dental Health',
+  OMS: 'Oral and Maxillofacial Surgery',
+  OPM: 'Oral Pathology and Oral Medicine',
+  PRD: 'Preventive Dentistry',
+  RSD: 'Restorative Dentistry',
+
+  // Faculty of Allied Health Sciences
+  MLS: 'Medical Laboratory Science',
+  PHT: 'Physiotherapy',
+  RAD: 'Radiography',
+
+  // Schools of Agriculture, Communications, Transport, Library & Postgraduate
+  AGE: 'Agricultural Economics',
+  AGR: 'Agriculture',
+  BRC: 'Broadcasting',
+  JRN: 'Journalism',
+  PRA: 'Public Relations and Advertising',
+  MAC: 'Journalism',
+  TRN: 'Transport Management and Operations',
+  TPM: 'Transport Planning and Policy',
+  TTT: 'Transport Technology and Infrastructure',
+  LIS: 'Library and Information Science',
+  PGS: 'Postgraduate Studies',
   GNS: 'General Studies',
   GST: 'General Studies',
-  EDU: 'Educational Foundations',
-  EDF: 'Educational Foundations',
-  EDM: 'Educational Management',
 };
+
+function hashSeed(input) {
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function slugifyText(input) {
+  return String(input || '')
+    .toLowerCase()
+    .replace(/&/g, 'and')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function buildCoverSlug(courseCode, title, category, department, seedId) {
+  const isNovel = category === 'Christian Novel';
+  const prefix = isNovel ? 'novel' : slugifyText(courseCode || 'course');
+  const titlePart = slugifyText(title || (isNovel ? 'christian-novel' : 'material')).slice(0, 40) || 'item';
+  const hashSource = `${seedId || ''}|${courseCode || ''}|${title || ''}|${department || ''}|${category || ''}`;
+  const shortHash = hashSeed(hashSource).toString(16).padStart(8, '0').slice(0, 6);
+  return [prefix, titlePart, shortHash].filter(Boolean).join('-');
+}
 
 /**
  * Extracts a Google Drive folder ID from a URL or raw ID
@@ -388,6 +475,19 @@ Environment Variables (.env):
     console.log(`[Init] ImageKit configured for endpoint: ${IMAGEKIT_URL_ENDPOINT}`);
   }
 
+  // Preload seeded/dynamic LASU Departments
+  const knownDepartments = [];
+  const { data: dbDepts } = await supabase
+    .from('departments')
+    .select('name')
+    .eq('is_active', true);
+  if (dbDepts && dbDepts.length > 0) {
+    for (const d of dbDepts) {
+      if (d.name) knownDepartments.push(d.name);
+    }
+    console.log(`[Master Data] Loaded ${knownDepartments.length} active departments from database.`);
+  }
+
   // Preload Master Courses Catalog
   console.log('[Master Data] Pre-fetching master `courses` catalog to prevent cross-dept duplication...');
   const courseLookupMap = new Map();
@@ -471,6 +571,14 @@ Environment Variables (.env):
           courseId = lookup.id || null;
         } else if (parsed.departmentPrefix && PREFIX_TO_DEPARTMENT[parsed.departmentPrefix]) {
           canonicalDepartment = PREFIX_TO_DEPARTMENT[parsed.departmentPrefix];
+        }
+      }
+
+      if (!isNovel && canonicalDepartment === 'General Academic' && knownDepartments.length > 0) {
+        const lowerTitle = (file.name || '').toLowerCase();
+        const matchedDept = knownDepartments.find((deptName) => lowerTitle.includes(deptName.toLowerCase()));
+        if (matchedDept) {
+          canonicalDepartment = matchedDept;
         }
       }
 
@@ -567,6 +675,15 @@ Environment Variables (.env):
       }
 
       // Step F: Insert Clean Metadata into `course_materials`
+      const coverSlug = buildCoverSlug(
+        isNovel ? '' : (parsed.courseCode || ''),
+        parsed.title,
+        category,
+        canonicalDepartment,
+        file.id || md5Hash
+      );
+      const coverUrl = `/api/covers/${coverSlug}.svg`;
+
       const payload = {
         title: parsed.title,
         category: category,
@@ -577,6 +694,7 @@ Environment Variables (.env):
         material_type: isNovel ? 'Novel' : parsed.materialType,
         file_url: fileUrl,
         download_url: downloadUrl,
+        cover_url: coverUrl,
         file_key: fileKey,
         file_name: file.name,
         file_size: fileBuffer.length,
@@ -613,7 +731,7 @@ Environment Variables (.env):
           course_title: parsed.title,
           material_type: isNovel ? 'Novel' : parsed.materialType,
           download_url: downloadUrl,
-          cover_url: `https://picsum.photos/seed/${encodeURIComponent(parsed.courseCode || 'book')}/400/600`,
+          cover_url: coverUrl,
           description: isNovel ? 'Christian Novel' : `Google Drive Ingestion: ${file.name}`,
           file_key: fileKey,
           file_name: file.name,

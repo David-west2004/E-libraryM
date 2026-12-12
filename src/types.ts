@@ -36,6 +36,15 @@ export interface Book {
   materialType?: 'Course Material' | 'Past Question';
 }
 
+export interface Department {
+  id?: string;
+  name: string;
+  slug: string;
+  faculty_or_school: string;
+  is_active?: boolean;
+  created_at?: string;
+}
+
 export interface FilterState {
   search: string;
   category: BookCategory | 'All';

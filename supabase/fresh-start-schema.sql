@@ -35,6 +35,37 @@ CREATE INDEX IF NOT EXISTS idx_users_created_at ON public.users (created_at DESC
 ALTER TABLE public.users DISABLE ROW LEVEL SECURITY;
 
 -- ----------------------------------------------------------------------------
+-- 1b. Departments (`public.departments`) — Seeded + Dynamic LASU Departments
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.departments (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  faculty_or_school TEXT NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS departments_normalized_name_idx
+  ON public.departments (lower(regexp_replace(trim(name), '\s+', ' ', 'g')));
+
+CREATE INDEX IF NOT EXISTS departments_faculty_or_school_idx
+  ON public.departments (faculty_or_school);
+
+ALTER TABLE public.departments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Public read departments" ON public.departments;
+CREATE POLICY "Public read departments"
+  ON public.departments FOR SELECT
+  USING (true);
+
+DROP POLICY IF EXISTS "Backend manage departments" ON public.departments;
+CREATE POLICY "Backend manage departments"
+  ON public.departments FOR ALL
+  USING (true)
+  WITH CHECK (true);
+
+-- ----------------------------------------------------------------------------
 -- 2. Master Courses Catalog (`public.courses`)
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.courses (
