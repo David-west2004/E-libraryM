@@ -6,6 +6,8 @@ import bcrypt from 'bcryptjs';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import path from 'path';
+import fs from 'fs';
+import http from 'http';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
 import nodemailer from 'nodemailer';
@@ -131,15 +133,50 @@ const sendWelcomeEmail = async (email: string, name: string) => {
 // Lazy Supabase Client Initialization (Requires Vercel redeployment after adding SUPABASE_SERVICE_ROLE_KEY)
 let supabaseClient: any = null;
 
+function getSupabaseDebugInfo() {
+  const rawUrl = (process.env.SUPABASE_URL || '').trim();
+  const hasServiceRole = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY?.trim());
+  const envVarName = hasServiceRole ? 'SUPABASE_SERVICE_ROLE_KEY' : 'SUPABASE_ANON_KEY';
+  const rawKey = ((hasServiceRole ? process.env.SUPABASE_SERVICE_ROLE_KEY : process.env.SUPABASE_ANON_KEY) || '').trim();
+  let hostname = 'missing-url';
+  if (rawUrl) {
+    try {
+      hostname = new URL(rawUrl).hostname;
+    } catch {
+      hostname = 'invalid-url';
+    }
+  }
+  return {
+    hostname,
+    envVarName,
+    keyPrefix: rawKey.slice(0, 12),
+    keyLength: rawKey.length,
+  };
+}
+
+function getSupabaseConfig() {
+  const url = (process.env.SUPABASE_URL || '').trim();
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || process.env.SUPABASE_ANON_KEY?.trim() || '');
+  if (!url || !key) {
+    console.error('[Supabase] CRITICAL: SUPABASE_URL or SUPABASE_ANON_KEY/SUPABASE_SERVICE_ROLE_KEY is missing.');
+    throw new Error('SUPABASE_URL and either SUPABASE_ANON_KEY or SUPABASE_SERVICE_ROLE_KEY are required.');
+  }
+  return { url, key };
+}
+
+function createServerSupabaseClient() {
+  const { url, key } = getSupabaseConfig();
+  return createClient(url, key, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+}
+
 function getSupabase() {
   if (!supabaseClient) {
-    const url = process.env.SUPABASE_URL;
-    const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
-    if (!url || !key) {
-      console.error('[Supabase] CRITICAL: SUPABASE_URL or SUPABASE_ANON_KEY/SUPABASE_SERVICE_ROLE_KEY is missing.');
-      throw new Error('SUPABASE_URL and either SUPABASE_ANON_KEY or SUPABASE_SERVICE_ROLE_KEY are required.');
-    }
-    supabaseClient = createClient(url, key);
+    supabaseClient = createServerSupabaseClient();
   }
   return supabaseClient;
 }
@@ -263,18 +300,36 @@ app.use((req, res, next) => {
     try {
       const supabase = getSupabase();
 
-      // 1. Authenticate with Supabase Auth (supports users whose passwords were reset via Supabase Auth)
+      // 1. Authenticate with Supabase Auth using a dedicated per-request client
+      //    so user sessions never overwrite the shared server client's Authorization header.
       let authUser: any = null;
       try {
-        const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
+        const authClient = createServerSupabaseClient();
+        const { data: authData, error: authError } = await authClient.auth.signInWithPassword({
           email,
           password,
         });
-        if (!authError && authData?.user) {
+        if (authError) {
+          console.error('[Login][Supabase Auth Error]:', {
+            message: authError.message,
+            status: (authError as any).status,
+            ...getSupabaseDebugInfo(),
+          });
+          const errMsg = (authError.message || '').toLowerCase();
+          const isCredentialError =
+            errMsg.includes('invalid login credentials') ||
+            errMsg.includes('email not confirmed') ||
+            errMsg.includes('invalid email or password') ||
+            errMsg.includes('user not found');
+          if (!isCredentialError) {
+            return res.status(500).json({ error: 'Server configuration error' });
+          }
+        } else if (authData?.user) {
           authUser = authData.user;
         }
       } catch (authErr) {
-        console.warn('[Login] Supabase Auth sign-in attempt notice:', authErr);
+        console.error('[Login][Supabase Auth Unexpected Error]:', authErr, getSupabaseDebugInfo());
+        return res.status(500).json({ error: 'Server configuration error' });
       }
 
       // 2. Fetch profile from public.users table
@@ -283,6 +338,17 @@ app.use((req, res, next) => {
         .select('*')
         .eq('email', email)
         .single();
+
+      if (error) {
+        console.error('[Login][Supabase Query Error]:', {
+          message: error.message,
+          code: error.code,
+          ...getSupabaseDebugInfo(),
+        });
+        if (error.code !== 'PGRST116') {
+          return res.status(500).json({ error: 'Server configuration error' });
+        }
+      }
       
       if (!user && !authUser) {
         return res.status(401).json({ error: 'Invalid credentials' });
@@ -350,7 +416,7 @@ app.use((req, res, next) => {
         role: activeUser.role || (activeUser.is_super_admin ? 'super_admin' : activeUser.is_admin ? 'general_admin' : 'member')
       } });
     } catch (err: any) {
-      console.error('[Login Error]:', err);
+      console.error('[Login Error]:', err, getSupabaseDebugInfo());
       res.status(500).json({ error: err.message });
     }
   });
@@ -452,8 +518,8 @@ app.use((req, res, next) => {
   // Client Auth Configuration endpoint
   app.get('/api/auth/config', (req, res) => {
     res.json({
-      supabaseUrl: process.env.SUPABASE_URL || '',
-      supabaseAnonKey: process.env.SUPABASE_ANON_KEY || '',
+      supabaseUrl: (process.env.SUPABASE_URL || '').trim(),
+      supabaseAnonKey: (process.env.SUPABASE_ANON_KEY || '').trim(),
     });
   });
 
@@ -1079,7 +1145,7 @@ app.use((req, res, next) => {
         .order('created_at', { ascending: false });
 
       if (matErr && !matErr.message.includes('relation "course_materials" does not exist')) {
-        console.warn('[Books API] Error querying course_materials table:', matErr.message);
+        console.warn('[Books API] Error querying course_materials table:', matErr.message, getSupabaseDebugInfo());
       }
 
       // 2. Format course_materials to match the frontend Book interface
@@ -1145,7 +1211,7 @@ app.use((req, res, next) => {
 
       res.json(combined);
     } catch (err: any) {
-      console.error('[Books API Error]:', err);
+      console.error('[Books API Error]:', err, getSupabaseDebugInfo());
       res.status(500).json({ error: err.message });
     }
   });
@@ -1570,16 +1636,32 @@ app.use((req, res, next) => {
   if (!process.env.VERCEL) {
     (async () => {
       const PORT = parseInt(process.env.PORT || '3000', 10);
-      if (process.env.NODE_ENV !== 'production') {
+      const httpServer = http.createServer(app);
+      const clientDistCandidates = [
+        path.join(__dirname, 'client'),
+        path.join(__dirname, 'dist', 'client'),
+      ];
+      const clientDistPath = clientDistCandidates.find((dir) =>
+        fs.existsSync(path.join(dir, 'index.html'))
+      );
+
+      if (process.env.NODE_ENV !== 'production' || !clientDistPath) {
+        if (process.env.NODE_ENV === 'production' && !clientDistPath) {
+          console.warn(
+            '[Server] Built client not found in dist/client; falling back to Vite dev middleware.'
+          );
+        }
         const { createServer: createViteServer } = await import('vite');
         const vite = await createViteServer({
-          server: { middlewareMode: true },
+          server: {
+            middlewareMode: true,
+            hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+          },
           appType: 'spa',
         });
         app.use(vite.middlewares);
       } else {
         // Serve static files from dist/client
-        const clientDistPath = path.join(__dirname, 'client');
         console.log(`[Server] Serving static files from: ${clientDistPath}`);
         
         app.use(express.static(clientDistPath));
@@ -1588,7 +1670,7 @@ app.use((req, res, next) => {
         });
       }
 
-      app.listen(PORT, '0.0.0.0', () => {
+      httpServer.listen(PORT, '0.0.0.0', () => {
         console.log(`Server running on http://localhost:${PORT}`);
         console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
       });

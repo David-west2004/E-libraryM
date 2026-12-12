@@ -1,15 +1,17 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
 // Resolve Supabase credentials safely from Vite define or runtime
-let supabaseUrl: string =
+let supabaseUrl: string = (
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) ||
   (typeof process !== 'undefined' && (process.env?.VITE_SUPABASE_URL || process.env?.SUPABASE_URL)) ||
-  '';
+  ''
+).trim();
 
-let supabaseAnonKey: string =
+let supabaseAnonKey: string = (
   (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY) ||
   (typeof process !== 'undefined' && (process.env?.VITE_SUPABASE_ANON_KEY || process.env?.SUPABASE_ANON_KEY)) ||
-  '';
+  ''
+).trim();
 
 export let supabase: SupabaseClient = createClient(
   supabaseUrl || 'https://placeholder.supabase.co',
@@ -33,15 +35,19 @@ export const ensureSupabaseConfig = async (): Promise<SupabaseClient> => {
     if (res.ok) {
       const data = await res.json();
       if (data.supabaseUrl && data.supabaseAnonKey) {
-        supabaseUrl = data.supabaseUrl;
-        supabaseAnonKey = data.supabaseAnonKey;
-        supabase = createClient(supabaseUrl, supabaseAnonKey, {
-          auth: {
-            autoRefreshToken: true,
-            persistSession: true,
-            detectSessionInUrl: true,
-          },
-        });
+        const trimmedUrl = String(data.supabaseUrl).trim();
+        const trimmedKey = String(data.supabaseAnonKey).trim();
+        if (trimmedUrl && trimmedKey) {
+          supabaseUrl = trimmedUrl;
+          supabaseAnonKey = trimmedKey;
+          supabase = createClient(supabaseUrl, supabaseAnonKey, {
+            auth: {
+              autoRefreshToken: true,
+              persistSession: true,
+              detectSessionInUrl: true,
+            },
+          });
+        }
       }
     }
   } catch (e) {
